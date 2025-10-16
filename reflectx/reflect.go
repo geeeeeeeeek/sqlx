@@ -3,7 +3,6 @@
 // allows for Go-compatible named attribute access, including accessing embedded
 // struct attributes and the ability to use  functions and struct tags to
 // customize field names.
-//
 package reflectx
 
 import (
@@ -529,6 +528,11 @@ func parseOptions(tag string) map[string]string {
 // getMapping returns a mapping for the t type, using the tagName, mapFunc and
 // tagMapFunc to determine the canonical names of fields.
 func getMapping(t reflect.Type, tagName string, mapFunc, tagMapFunc mapf) *StructMap {
+	type cycleKey struct {
+		t        reflect.Type
+		from, to string
+	}
+	cycleMap := make(map[cycleKey]int)
 	m := []*FieldInfo{}
 
 	root := &FieldInfo{}
@@ -541,10 +545,18 @@ QueueLoop:
 		tq := queue[0]
 		queue = queue[1:]
 
-		// ignore recursive field
+		// allow cycles up to a max depth of 3
 		for p := tq.fi.Parent; p != nil; p = p.Parent {
 			if tq.fi.Field.Type == p.Field.Type {
-				continue QueueLoop
+				ck := cycleKey{
+					t:    p.Field.Type,
+					from: tq.fi.Name,
+					to:   p.Name,
+				}
+				cycleMap[ck]++
+				if cycleMap[ck] > 3 {
+					continue QueueLoop
+				}
 			}
 		}
 

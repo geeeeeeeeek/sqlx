@@ -1,15 +1,15 @@
+//go:build go1.8
 // +build go1.8
 
 // The following environment variables, if set, will be used:
 //
-//	* SQLX_SQLITE_DSN
-//	* SQLX_POSTGRES_DSN
-//	* SQLX_MYSQL_DSN
+//   - SQLX_SQLITE_DSN
+//   - SQLX_POSTGRES_DSN
+//   - SQLX_MYSQL_DSN
 //
 // Set any of these variables to 'skip' to skip them.  Note that for MySQL,
 // the string '?parseTime=True' will be appended to the DSN if it's not there
 // already.
-//
 package sqlx
 
 import (
@@ -23,9 +23,10 @@ import (
 	"time"
 
 	_ "github.com/go-sql-driver/mysql"
-	"github.com/jmoiron/sqlx/reflectx"
 	_ "github.com/lib/pq"
 	_ "github.com/mattn/go-sqlite3"
+
+	"github.com/jmoiron/sqlx/reflectx"
 )
 
 func MultiExecContext(ctx context.Context, e ExecerContext, query string) {
@@ -414,6 +415,122 @@ func TestNilReceiverContext(t *testing.T) {
 	})
 }
 
+type Root struct {
+	Name sql.NullString `db:"name"`
+	Int  *Intermediate  `db:"i"`
+}
+type Intermediate struct {
+	Name sql.NullString `db:"name"`
+	C    *Child         `db:"c"`
+}
+type Child struct {
+	Name sql.NullString `db:"name"`
+	Root *Root          `db:"r,recursive"`
+}
+
+func TestRecursive(t *testing.T) {
+	var schema = Schema{
+		create: `
+			CREATE TABLE root (
+				name text NULL
+			);
+			CREATE TABLE intermediate (
+				name text NULL
+			);
+			CREATE TABLE child (
+				name text NULL
+			);`,
+		drop: `
+			drop table root;
+			drop table intermediate;
+			drop table child;
+			`,
+	}
+
+	RunWithSchemaContext(context.Background(), schema, t, func(ctx context.Context, db *DB, t *testing.T) {
+
+		roots := []Root{
+			{Name: sql.NullString{String: "r0", Valid: true}},
+			{Name: sql.NullString{String: "r1", Valid: true}},
+			{Name: sql.NullString{String: "r2", Valid: true}},
+		}
+
+		intermediates := []Intermediate{
+			{Name: sql.NullString{String: "i0", Valid: true}},
+			{Name: sql.NullString{String: "i1", Valid: true}},
+			{Name: sql.NullString{String: "i2", Valid: true}},
+		}
+
+		children := []Child{
+			{Name: sql.NullString{String: "c0", Valid: true}},
+			{Name: sql.NullString{String: "c1", Valid: true}},
+			{Name: sql.NullString{String: "c2", Valid: true}},
+		}
+
+		for _, root := range roots {
+			_, err := db.NamedExecContext(ctx, `INSERT INTO root (name) VALUES (:name)`, root)
+			if err != nil {
+				log.Fatal(err)
+			}
+		}
+
+		for _, intermediate := range intermediates {
+			_, err := db.NamedExecContext(ctx, `INSERT INTO intermediate (name) VALUES (:name)`, intermediate)
+			if err != nil {
+				log.Fatal(err)
+			}
+		}
+
+		for _, child := range children {
+			_, err := db.NamedExecContext(ctx, `INSERT INTO child (name) VALUES (:name)`, child)
+			if err != nil {
+				log.Fatal(err)
+			}
+		}
+
+		r := db.QueryRowxContext(ctx, `
+			SELECT 
+				c.name 'name', c1.name 'r.i.c.name', c2.name 'r.i.c.r.i.c.name', 
+				i.name 'r.i.name', i1.name 'r.i.c.r.i.name', i2.name 'r.i.c.r.i.c.r.i.name', 
+				r.name 'r.name', r1.name 'r.i.c.r.name', r2.name 'r.i.c.r.i.c.r.name'
+			FROM child c 
+			LEFT JOIN root r ON r.name = 'r0'
+			LEFT JOIN intermediate i ON i.name = 'i0'
+            LEFT JOIN child c1 ON c1.name = 'c1'
+            LEFT JOIN root r1 ON r1.name = 'r1'
+			LEFT JOIN intermediate i1 ON i1.name = 'i1'
+            LEFT JOIN child c2 ON c2.name = 'c2'
+            LEFT JOIN root r2 ON r2.name = 'r2'
+			LEFT JOIN intermediate i2 ON i2.name = 'i2'
+            WHERE c.name = 'c0';
+		`)
+
+		var c Child
+		if err := r.StructScan(&c); err != nil {
+			t.Fatal(err)
+		}
+
+		assertEqual(t, children[0].Name, c.Name)
+		assertEqual(t, children[1].Name, c.Root.Int.C.Name)
+		assertEqual(t, children[2].Name, c.Root.Int.C.Root.Int.C.Name)
+
+		assertEqual(t, intermediates[0].Name, c.Root.Int.Name)
+		assertEqual(t, intermediates[1].Name, c.Root.Int.C.Root.Int.Name)
+		assertEqual(t, intermediates[2].Name, c.Root.Int.C.Root.Int.C.Root.Int.Name)
+
+		assertEqual(t, roots[0].Name, c.Root.Name)
+		assertEqual(t, roots[1].Name, c.Root.Int.C.Root.Name)
+		assertEqual(t, roots[2].Name, c.Root.Int.C.Root.Int.C.Root.Name)
+	})
+}
+
+func assertEqual(t *testing.T, a, b sql.NullString) bool {
+	if a != b {
+		t.Errorf("Expected %v, got %v", a, b)
+	}
+	return a == b
+}
+
 func TestNamedQueryContext(t *testing.T) {
 	var schema = Schema{
 		create: `
@@ -647,8 +764,8 @@ func TestNamedQueryContext(t *testing.T) {
 
 		type Owner struct {
 			Email     *string `db:"email"`
-			FirstName string `db:"first_name"`
-			LastName  string `db:"last_name"`
+			FirstName string  `db:"first_name"`
+			LastName  string  `db:"last_name"`
 		}
 
 		// Test optional nested structs with left join

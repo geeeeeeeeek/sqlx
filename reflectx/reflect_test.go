@@ -295,6 +295,27 @@ func TestRecursiveStruct(t *testing.T) {
 	m.TypeMap(reflect.TypeOf(p))
 }
 
+type Root struct {
+	I *Intermediate `db:"intermediate"`
+}
+
+type Intermediate struct {
+	C *Child `db:"child"`
+}
+
+type Child struct {
+	R *Root `db:"root,recursive"`
+}
+
+func TestRecursiveStructDepth(t *testing.T) {
+	m := NewMapperFunc("db", strings.ToLower)
+	var p *Child
+	sm := m.TypeMap(reflect.TypeOf(p))
+	if l := len(sm.Index); l != 10 {
+		t.Errorf("Expecting %v, got %v", 5, l)
+	}
+}
+
 func TestFieldsEmbedded(t *testing.T) {
 	m := NewMapper("db")
 
